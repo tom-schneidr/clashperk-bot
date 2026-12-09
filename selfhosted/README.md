@@ -34,7 +34,7 @@ equivalent user authentication and role checks are implemented.
 - `GET /api/feed` with optional `kind`, `q`, and `limit`
 - `GET /api/players?q=...` and `GET /api/players?tag=...` for saved family data
 - `GET/POST/DELETE /api/links` for private dashboard reads and bot-mediated account linking
-- `POST /api/clans`, `DELETE /api/clans?tag=...`
+- `POST /api/clans`, `PUT /api/clans`, `DELETE /api/clans?tag=...`
 - `GET /api/restricted`, `POST /api/restricted`, `DELETE /api/restricted?tag=...`
 - `PUT /api/settings` for the internal-transfer visibility setting
 - `GET/POST/PUT/DELETE /api/modules` for persistent module configuration records

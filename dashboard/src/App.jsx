@@ -34,6 +34,7 @@ function App() {
   const [apiReady, setApiReady] = useState(false);
   const [apiError, setApiError] = useState('');
   const [addClanOpen, setAddClanOpen] = useState(false);
+  const [editingClan, setEditingClan] = useState(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [toast, setToast] = useState('');
   const [privateNote, setPrivateNote] = useState(null);
@@ -96,10 +97,10 @@ function App() {
         </div>)}
         <div className="nav-section"><div className="nav-heading">Mein Bereich</div>
           <NavLink to="/my-clans" className="nav-item"><Shield/><span>Meine Clans</span><span className="nav-count">{clans.length}</span></NavLink>
-          <NavLink to="/accounts" className="nav-item"><Users/><span>Meine Accounts</span><span className="nav-count">0</span></NavLink>
+          <NavLink to="/accounts" className="nav-item"><Users/><span>Meine Accounts</span></NavLink>
         </div>
       </nav>
-      <div className="user-card"><span className="avatar">K</span><span><strong>Kandidat</strong><small>getrennte Instanz</small></span><ChevronDown size={15}/></div>
+      <div className="user-card"><span className="avatar">K</span><span><strong>Lokale Vorschau</strong><small>Keine Discord-Anmeldung</small></span></div>
     </aside>
 
     {mobileNavOpen && <button className="scrim" aria-label="Menü schließen" onClick={() => setMobileNavOpen(false)} />}
@@ -112,7 +113,7 @@ function App() {
           <Route path="/" element={<Overview clans={clans} lastCollectionAt={lastCollectionAt} onAdd={() => setAddClanOpen(true)} onSettings={() => navigate('/server-settings')} onManage={() => navigate('/clans')} />} />
           <Route path="/overview" element={<Overview clans={clans} lastCollectionAt={lastCollectionAt} onAdd={() => setAddClanOpen(true)} onSettings={() => navigate('/server-settings')} onManage={() => navigate('/clans')} />} />
           <Route path="/logs" element={<ClanLogs events={feedEvents} internalVisible={internalVisible} onToggle={saveSwitches} onSettings={() => navigate('/server-settings')} onPrivateNote={showPrivateNote} onProfile={(tag) => navigate(`/players/${encodeURIComponent(tag)}`)} />} />
-          <Route path="/clans" element={<ClansPage clans={clans} lastCollectionAt={lastCollectionAt} onAdd={() => setAddClanOpen(true)} onOpenLogs={() => navigate('/logs')} />} />
+          <Route path="/clans" element={<ClansPage clans={clans} lastCollectionAt={lastCollectionAt} onAdd={() => { setEditingClan(null); setAddClanOpen(true); }} onEdit={(clan) => { setEditingClan(clan); setAddClanOpen(true); }} onOpenLogs={() => navigate('/logs')} />} />
           <Route path="/links" element={<LinksPage clans={clans} />} />
           <Route path="/rosters" element={<CollectionPage moduleKey="rosters" title="Aufstellungen" description="Anmeldungen für Kriege und Clanereignisse vorbereiten." action="Aufstellung anlegen" icon={Users} empty="Noch keine Aufstellungen" />} />
           <Route path="/reminders" element={<CollectionPage moduleKey="reminders" title="Erinnerungen" description="Erinnerungen für Kriegsangriffe, Hauptstadt-Raids und Clanspiele vorbereiten." action="Erinnerung anlegen" icon={Bell} empty="Noch keine Erinnerungen" />} />
@@ -129,19 +130,22 @@ function App() {
           <Route path="/stats/rankings" element={<CollectionPage moduleKey="rankings" title="Ranglisten" description="Ranglisten für Spieler, Clans, Hauptstadt und Bauarbeiterbasis." action="Rangliste anlegen" icon={ChartNoAxesCombined} empty="Noch keine Ranglisten ausgewählt" />} />
           <Route path="/stats/legends" element={<CollectionPage moduleKey="legend-live" title="Legende Live" description="Live-Übersicht der Legendenliga vorbereiten." action="Ansicht anlegen" icon={Activity} empty="Noch keine Live-Ansicht eingerichtet" />} />
           <Route path="/stats/reports/legend-league" element={<CollectionPage moduleKey="season-recaps" title="Saisonberichte" description="Leistungsübersichten vergangener Saisons vorbereiten." action="Bericht anlegen" icon={Archive} empty="Noch keine Saisonberichte" />} />
-          <Route path="/my-clans" element={<ClansPage clans={clans} lastCollectionAt={lastCollectionAt} onAdd={() => setAddClanOpen(true)} onOpenLogs={() => navigate('/logs')} />} />
-          <Route path="/accounts" element={<CollectionPage title="Accounts" description="Player accounts connected to your profile." action="Link account" icon={Users} empty="No linked accounts" />} />
+          <Route path="/my-clans" element={<ClansPage clans={clans} lastCollectionAt={lastCollectionAt} onAdd={() => { setEditingClan(null); setAddClanOpen(true); }} onEdit={(clan) => { setEditingClan(clan); setAddClanOpen(true); }} onOpenLogs={() => navigate('/logs')} />} />
+          <Route path="/accounts" element={<PersonalAccountsPage />} />
           <Route path="/search" element={<SearchPage onProfile={(tag) => navigate(`/players/${encodeURIComponent(tag)}`)} />} />
           <Route path="/players/:tag" element={<PlayerPage />} />
           <Route path="*" element={<EmptyPage title={title} />} />
         </Routes>
       </div>
     </main>
-    {addClanOpen && <AddClanModal onClose={() => setAddClanOpen(false)} onSave={async (clan) => {
+    {addClanOpen && <AddClanModal initial={editingClan} onClose={() => { setAddClanOpen(false); setEditingClan(null); }} onSave={async (clan) => {
       try {
-        const saved = await api('/clans', { method: 'POST', body: JSON.stringify(clan) });
-        setClans((currentClans) => [...currentClans, { ...saved, members: 0, linked: 0 }]);
-        setAddClanOpen(false); notify(`${saved.name} wurde hinzugefügt`);
+        const editing = Boolean(editingClan);
+        const saved = await api('/clans', { method: editing ? 'PUT' : 'POST', body: JSON.stringify(clan) });
+        setClans((currentClans) => editing
+          ? currentClans.map((item) => item.tag === saved.tag ? { ...item, ...saved } : item)
+          : [...currentClans, { ...saved, members: 0, linked: 0 }]);
+        setAddClanOpen(false); setEditingClan(null); notify(editing ? `${saved.name} wurde aktualisiert` : `${saved.name} wurde hinzugefügt`);
       } catch (error) { notify(error.message); }
     }} />}
     {privateNote && <div className="modal-scrim" onClick={() => setPrivateNote(null)}><div className="modal" role="dialog" aria-modal="true" aria-labelledby="restricted-title" onClick={(e) => e.stopPropagation()}><div className="modal-heading"><div><h2 id="restricted-title">Interner Sperrvermerk</h2><p>{privateNote.player_tag}</p></div><button className="icon-button" onClick={() => setPrivateNote(null)} aria-label="Schließen"><X size={19}/></button></div><p>{privateNote.comment}</p><div className="modal-actions"><button className="button button-primary" onClick={() => setPrivateNote(null)}>Schließen</button></div></div></div>}
@@ -174,7 +178,7 @@ function Overview({ clans, lastCollectionAt, onAdd, onSettings, onManage }) {
     <PageHeading title="Kreuzritter" subtitle={`${clans.length} ${clans.length === 1 ? 'Clan' : 'Clans'} in der Familie`} secondary={{ label: 'Einstellungen', icon: Settings }} action={{ label: 'Clan hinzufügen', icon: Plus }} onSecondary={onSettings} onAction={onAdd}/>
     <div className="overview-stack">
       <Surface title="Systemstatus" icon={CircleCheck} tone="blue" className="health-surface"><div className="surface-body health-copy">{!clans.length ? 'Noch keine Clans eingetragen.' : lastCollectionAt ? `Kader zuletzt abgerufen: ${new Date(lastCollectionAt).toLocaleString('de-DE')}.` : 'Clans sind eingetragen. Der erste Kaderabruf steht noch aus.'}</div></Surface>
-      <Surface title="Clans in der Familie" icon={Shield} tone="violet" trailing={`${clans.length} Clans`} className="clans-surface">
+      <Surface title="Clans in der Familie" icon={Shield} tone="violet" trailing={`${clans.length} ${clans.length === 1 ? 'Clan' : 'Clans'}`} className="clans-surface">
         <div className="table-scroll"><table className="data-table"><thead><tr><th>Clan</th><th>Krieg</th><th>Hauptstadt-Raid</th><th>Clanspiele</th><th>Verknüpft</th></tr></thead><tbody>
           {clans.map((clan) => <tr key={clan.tag}><td><div className="clan-name-cell"><span className="war-dot"/><span><strong>{clan.name}</strong><small>{lastCollectionAt ? `${clan.members} Mitglieder` : 'Noch nicht synchronisiert'}</small></span></div></td><td className="muted">Noch keine Daten</td><td className="muted">Noch keine Daten</td><td className="muted">Noch keine Daten</td><td className="link-percent">{clan.linked || '–'}</td></tr>)}
         </tbody></table></div>
@@ -239,14 +243,14 @@ function FeedCard({ event, onProfile, onPrivateNote }) {
   </article>;
 }
 
-function ClansPage({ clans, lastCollectionAt, onAdd, onOpenLogs }) {
+function ClansPage({ clans, lastCollectionAt, onAdd, onEdit, onOpenLogs }) {
   const [search, setSearch] = useState('');
   const visible = clans.filter((clan) => `${clan.name} ${clan.tag}`.toLowerCase().includes(search.toLowerCase()));
   return <>
     <PageHeading title="Clans verwalten" subtitle="Füge alle Clans hinzu, die diese Instanz beobachten soll." action={{ label: 'Clan hinzufügen', icon: Plus }} onAction={onAdd}/>
     <div className="toolbar"><label className="search-field"><Search size={16}/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Clans suchen"/></label><button className="button button-secondary" onClick={onOpenLogs}><Activity size={16}/> Clan-Verlauf</button></div>
-    <Surface title="Clanfamilie" icon={Shield} tone="violet" trailing={`${visible.length} Clans`}>
-      <div className="clan-list">{visible.map((clan) => <div className="clan-row" key={clan.tag}><span className="clan-badge">K</span><div className="clan-detail"><strong>{clan.name}</strong><small>{clan.tag} · {lastCollectionAt ? `${clan.members} Mitglieder` : 'Mitglieder noch nicht synchronisiert'}</small></div><span className="clan-category">{clan.category || 'Familie'}</span><button className="button button-secondary" disabled title="Clanverwaltung wird noch ergänzt">Verwalten</button></div>)}
+    <Surface title="Clanfamilie" icon={Shield} tone="violet" trailing={`${visible.length} ${visible.length === 1 ? 'Clan' : 'Clans'}`}>
+      <div className="clan-list">{visible.map((clan) => <div className="clan-row" key={clan.tag}><span className="clan-badge">K</span><div className="clan-detail"><strong>{clan.name}</strong><small>{clan.tag} · {lastCollectionAt ? `${clan.members} Mitglieder` : 'Mitglieder noch nicht synchronisiert'}</small></div><span className="clan-category">{clan.category || 'Familie'}</span><button className="button button-secondary" onClick={() => onEdit(clan)}>Bearbeiten</button></div>)}
       {visible.length === 0 && <div className="empty-state"><Shield size={24}/><strong>Keine Clans eingetragen</strong><span>Füge den ersten Familienclan hinzu.</span></div>}</div>
     </Surface>
   </>;
@@ -268,6 +272,15 @@ function LinksPage({ clans }) {
     <PageHeading title="Verknüpfungen" subtitle="Discord-Mitglieder mit Clash-of-Clans-Accounts verbinden."/>
     <Surface title="Account-Verknüpfungen" icon={Users} trailing={`${clans.length} konfigurierte Clans`}>
       {!loaded ? <div className="settings-content"><p>{error === 'Berechtigung erforderlich' ? 'Melde dich mit dem lokalen Admin-Schlüssel an, um die verknüpfte Accountliste einzusehen.' : 'Die Accountliste ist derzeit nicht erreichbar.'}</p><form className="form-grid" onSubmit={(event) => { event.preventDefault(); saveAdminToken(adminToken.trim()); reload(); }}><label>Admin-Schlüssel<input type="password" autoComplete="current-password" value={adminToken} onChange={(event) => setAdminToken(event.target.value)} /></label><button className="button button-primary">Zugang prüfen</button></form>{error && <p className="form-error">{error}</p>}</div> : links.length ? <div className="clan-list">{links.map((link) => <article className="clan-row" key={link.player_tag}><span className="clan-badge"><Link2 size={17}/></span><div className="clan-detail"><strong>{link.player_name || link.player_tag}</strong><small>{link.player_tag} · {link.clan_name || 'Derzeit in keinem Familienclan'} · Discord-ID {link.discord_user_id}</small></div></article>)}</div> : <div className="empty-state"><Users size={24}/><strong>Noch keine Account-Verknüpfungen</strong><span>Mitglieder verknüpfen ihren Tag privat mit dem Bot-Befehl /account_verknuepfen. Verknüpfungen lassen sich mit /account_trennen lösen.</span></div>}
+    </Surface>
+  </>;
+}
+
+function PersonalAccountsPage() {
+  return <>
+    <PageHeading title="Meine Accounts" subtitle="Deine Clash-of-Clans-Accounts, die mit Discord verknüpft sind."/>
+    <Surface title="Persönliche Verknüpfungen" icon={Users}>
+      <div className="empty-state"><Users size={24}/><strong>Discord-Anmeldung noch nicht eingerichtet</strong><span>Du kannst deine Tags im Kandidatenserver privat mit /account_verknuepfen verknüpfen. Die persönliche Kontenansicht folgt mit Discord-Anmeldung.</span></div>
     </Surface>
   </>;
 }
@@ -419,14 +432,10 @@ function SettingsPage({ clans }) {
   </>;
 }
 
-function SettingRow({ title, detail = 'Disabled', defaultOn = false }) {
-  const [on, setOn] = useState(defaultOn);
-  return <div className="setting-row"><span><strong>{title}</strong><small>{detail}</small></span><button role="switch" aria-checked={on} className={`switch ${on ? 'on' : ''}`} onClick={() => setOn((v) => !v)}><span/></button></div>;
-}
-
-function AddClanModal({ onClose, onSave }) {
-  const [name, setName] = useState('');
-  const [tag, setTag] = useState('');
+function AddClanModal({ onClose, onSave, initial }) {
+  const [name, setName] = useState(initial?.name ?? '');
+  const [tag, setTag] = useState(initial?.tag ?? '');
+  const [category, setCategory] = useState(initial?.category ?? 'Familie');
   const [adminToken, setAdminToken] = useState(localStorage.getItem('krh-admin-token') || '');
   const [error, setError] = useState('');
   function submit(event) {
@@ -436,11 +445,11 @@ function AddClanModal({ onClose, onSave }) {
     if (!name.trim()) { setError('Gib den Namen des Clans ein.'); return; }
     if (!adminToken.trim()) { setError('Gib den lokalen Admin-Schlüssel des Kandidatendienstes ein.'); return; }
     saveAdminToken(adminToken.trim());
-    onSave({ name: name.trim(), tag: `#${cleaned}`, category: 'Familie' });
+    onSave({ name: name.trim(), tag: `#${cleaned}`, category: category.trim() || 'Familie' });
   }
   return <div className="modal-scrim" onClick={onClose}><div className="modal" role="dialog" aria-modal="true" aria-labelledby="add-clan-title" onClick={(e) => e.stopPropagation()}>
-    <div className="modal-heading"><div><h2 id="add-clan-title">Add clan</h2><p>Start tracking a clan in this Discord server.</p></div><button className="icon-button" onClick={onClose} aria-label="Close"><X size={19}/></button></div>
-    <form onSubmit={submit}><label className="form-label">Clanname<input autoFocus value={name} onChange={(e) => { setName(e.target.value); setError(''); }} placeholder="Kreuzritter" /></label><label className="form-label">Clan-Tag<input value={tag} onChange={(e) => { setTag(e.target.value); setError(''); }} placeholder="#CLAN_TAG" /></label><label className="form-label">Lokaler Admin-Schlüssel<input type="password" autoComplete="current-password" value={adminToken} onChange={(e) => { setAdminToken(e.target.value); setError(''); }} /></label>{error && <p className="form-error">{error}</p>}<div className="modal-actions"><button type="button" className="button button-secondary" onClick={onClose}>Abbrechen</button><button className="button button-primary" type="submit">Clan hinzufügen</button></div></form>
+    <div className="modal-heading"><div><h2 id="add-clan-title">{initial ? 'Clan bearbeiten' : 'Clan hinzufügen'}</h2><p>{initial ? 'Name und Kategorie der Clanfamilie ändern.' : 'Einen Clan zur beobachteten Clanfamilie hinzufügen.'}</p></div><button className="icon-button" onClick={onClose} aria-label="Schließen"><X size={19}/></button></div>
+    <form onSubmit={submit}><label className="form-label">Clanname<input autoFocus value={name} onChange={(e) => { setName(e.target.value); setError(''); }} placeholder="Kreuzritter" /></label><label className="form-label">Clan-Tag<input value={tag} disabled={Boolean(initial)} onChange={(e) => { setTag(e.target.value); setError(''); }} placeholder="#CLAN_TAG" /></label><label className="form-label">Familienkategorie<input maxLength={40} value={category} onChange={(e) => setCategory(e.target.value)} placeholder="Familie" /></label><label className="form-label">Lokaler Admin-Schlüssel<input type="password" autoComplete="current-password" value={adminToken} onChange={(e) => { setAdminToken(e.target.value); setError(''); }} /></label>{error && <p className="form-error">{error}</p>}<div className="modal-actions"><button type="button" className="button button-secondary" onClick={onClose}>Abbrechen</button><button className="button button-primary" type="submit">{initial ? 'Änderungen speichern' : 'Clan hinzufügen'}</button></div></form>
   </div></div>;
 }
 
@@ -478,6 +487,6 @@ function PlayerPage() {
   </>;
 }
 
-function EmptyPage({ title }) { return <><PageHeading title={title}/><Surface title={title} icon={Clock3}><div className="empty-state"><Clock3 size={24}/><strong>Page not found</strong><span>Choose a section from the navigation.</span></div></Surface></>; }
+function EmptyPage({ title }) { return <><PageHeading title={title}/><Surface title={title} icon={Clock3}><div className="empty-state"><Clock3 size={24}/><strong>Seite nicht gefunden</strong><span>Wähle einen Bereich aus der Navigation.</span></div></Surface></>; }
 
 export default App;

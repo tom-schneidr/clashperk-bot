@@ -416,6 +416,17 @@ class Handler(BaseHTTPRequestHandler):
             with database() as db:
                 db.execute("INSERT INTO settings(key,value) VALUES('show_internal_switches',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(data["show_internal_switches"]),))
             return self.send_json(200, {"settings": data})
+        if self.path == "/api/clans":
+            tag = str(data.get("tag", "")).strip().upper()
+            name = str(data.get("name", "")).strip()
+            category = str(data.get("category", "Familie")).strip() or "Familie"
+            if not TAG_RE.fullmatch(tag) or not name or len(name) > 80 or len(category) > 40:
+                return self.send_json(400, {"error": "Clanname, Kategorie oder Tag ist ungültig"})
+            with database() as db:
+                changed = db.execute("UPDATE clans SET name=?,category=? WHERE tag=?", (name, category, tag)).rowcount
+            if not changed:
+                return self.send_json(404, {"error": "Clan wurde nicht gefunden"})
+            return self.send_json(200, {"tag": tag, "name": name, "category": category})
         if self.path == "/api/modules":
             item_id = data.get("id")
             key = str(data.get("module_key", ""))
