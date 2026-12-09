@@ -88,6 +88,17 @@ def initialize() -> None:
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS clan_activity (
+                clan_tag TEXT PRIMARY KEY REFERENCES clans(tag) ON DELETE CASCADE,
+                war_data TEXT,
+                war_error TEXT,
+                war_checked_at TEXT,
+                war_success_at TEXT,
+                raid_data TEXT,
+                raid_error TEXT,
+                raid_checked_at TEXT,
+                raid_success_at TEXT
+            );
             CREATE TABLE IF NOT EXISTS restricted_players (
                 player_tag TEXT PRIMARY KEY,
                 comment TEXT NOT NULL,
@@ -118,6 +129,10 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+class PayloadTooLarge(Exception):
+    pass
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "KreuzritterCandidate/0.1"
 
@@ -137,12 +152,22 @@ class Handler(BaseHTTPRequestHandler):
     def read_json(self) -> dict:
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if length > 64_000:
-                raise ValueError("request too large")
+            if length > 2_000_000:
+                if length <= 8_000_000:
+                    remaining = length
+                    while remaining:
+                        chunk = self.rfile.read(min(64_000, remaining))
+                        if not chunk:
+                            break
+                        remaining -= len(chunk)
+                self.close_connection = True
+                raise PayloadTooLarge
             data = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(data, dict):
                 raise ValueError("JSON object required")
             return data
+        except PayloadTooLarge:
+            raise
         except (ValueError, json.JSONDecodeError, UnicodeDecodeError):
             raise ValueError("Ungültiger JSON-Request") from None
 
@@ -192,6 +217,20 @@ class Handler(BaseHTTPRequestHandler):
                 row["from_clan_name"] = clan_names.get(row["from_clan"], row["from_clan"])
                 row["to_clan_name"] = clan_names.get(row["to_clan"], row["to_clan"])
             return self.send_json(200, {"events": events, "show_internal_switches": visible})
+        if url.path == "/api/activity":
+            with database() as db:
+                rows = db.execute("""SELECT c.tag,c.name,c.category,a.war_data,a.war_error,
+                    a.war_checked_at,a.war_success_at,a.raid_data,a.raid_error,
+                    a.raid_checked_at,a.raid_success_at
+                    FROM clans c LEFT JOIN clan_activity a ON a.clan_tag=c.tag
+                    ORDER BY c.name COLLATE NOCASE""").fetchall()
+            result = []
+            for row in rows:
+                item = dict(row)
+                item["war"] = json.loads(item.pop("war_data")) if item.get("war_data") else None
+                item["raid"] = json.loads(item.pop("raid_data")) if item.get("raid_data") else None
+                result.append(item)
+            return self.send_json(200, {"clans": result})
         if url.path == "/api/players":
             query = parse_qs(url.query)
             tag = query.get("tag", [""])[0].strip().upper()
@@ -276,6 +315,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(403, {"error": "Berechtigung erforderlich"})
         try:
             data = self.read_json()
+        except PayloadTooLarge:
+            return self.send_json(413, {"error": "Request-Body ist zu groß"})
         except ValueError as error:
             return self.send_json(400, {"error": str(error)})
         if self.path == "/api/clans":
@@ -328,6 +369,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(400, {"error": "Vollständiger Clansnapshot erforderlich"})
             stamp = now_iso()
             incoming: dict[str, tuple[str, str, dict]] = {}
+            supplied_clan_tags: set[str] = set()
             for item in snapshots:
                 if not isinstance(item, dict):
                     return self.send_json(400, {"error": "Ungültiger Clansnapshot"})
@@ -335,6 +377,9 @@ class Handler(BaseHTTPRequestHandler):
                 members = item.get("members")
                 if not TAG_RE.fullmatch(clan_tag) or not isinstance(members, list):
                     return self.send_json(400, {"error": "Clan-Tag oder Mitgliederliste ist ungültig"})
+                if clan_tag in supplied_clan_tags:
+                    return self.send_json(400, {"error": "Clan ist im Snapshot doppelt enthalten"})
+                supplied_clan_tags.add(clan_tag)
                 for member in members:
                     if not isinstance(member, dict):
                         return self.send_json(400, {"error": "Ungültiger Mitgliedseintrag"})
@@ -385,6 +430,55 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("INSERT INTO collector_state(key,value) VALUES('last_success',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (stamp,))
                 db.commit()
             return self.send_json(200, {"stored_members": len(incoming), "events_created": event_count, "baseline": not bool(last_success), "observed_at": stamp})
+        if self.path == "/api/collector/clan-activity":
+            snapshots = data.get("clans")
+            if not isinstance(snapshots, list) or not snapshots:
+                return self.send_json(400, {"error": "Clanaktionen-Snapshot erforderlich"})
+            incoming = {}
+            for item in snapshots:
+                if not isinstance(item, dict):
+                    return self.send_json(400, {"error": "Ungültiger Clanaktionen-Eintrag"})
+                tag = str(item.get("clan_tag", "")).strip().upper()
+                if not TAG_RE.fullmatch(tag) or tag in incoming:
+                    return self.send_json(400, {"error": "Clan-Tag fehlt oder ist doppelt"})
+                entry = {}
+                for kind in ("war", "raid"):
+                    value = item.get(kind)
+                    error = item.get(f"{kind}_error")
+                    if value is not None and not isinstance(value, dict):
+                        return self.send_json(400, {"error": f"{kind}-Daten müssen ein JSON-Objekt sein"})
+                    if error is not None and (not isinstance(error, str) or len(error) > 60):
+                        return self.send_json(400, {"error": f"{kind}-Fehlercode ist ungültig"})
+                    if (value is None) == (error is None):
+                        return self.send_json(400, {"error": f"Für {kind} genau Daten oder einen Fehlercode angeben"})
+                    entry[kind] = value
+                    entry[f"{kind}_error"] = error
+                incoming[tag] = entry
+            stamp = now_iso()
+            with database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                expected = {row[0] for row in db.execute("SELECT tag FROM clans")}
+                if not expected or set(incoming) != expected:
+                    db.rollback()
+                    return self.send_json(409, {"error": "Aktionssnapshot muss genau alle konfigurierten Clans enthalten", "expected_clans": len(expected)})
+                for tag, entry in incoming.items():
+                    db.execute("""INSERT INTO clan_activity(
+                        clan_tag,war_data,war_error,war_checked_at,war_success_at,
+                        raid_data,raid_error,raid_checked_at,raid_success_at)
+                        VALUES(?,?,?,?,?,?,?,?,?)
+                        ON CONFLICT(clan_tag) DO UPDATE SET
+                        war_data=CASE WHEN excluded.war_error IS NULL THEN excluded.war_data ELSE clan_activity.war_data END,
+                        war_error=excluded.war_error, war_checked_at=excluded.war_checked_at,
+                        war_success_at=CASE WHEN excluded.war_error IS NULL THEN excluded.war_success_at ELSE clan_activity.war_success_at END,
+                        raid_data=CASE WHEN excluded.raid_error IS NULL THEN excluded.raid_data ELSE clan_activity.raid_data END,
+                        raid_error=excluded.raid_error, raid_checked_at=excluded.raid_checked_at,
+                        raid_success_at=CASE WHEN excluded.raid_error IS NULL THEN excluded.raid_success_at ELSE clan_activity.raid_success_at END""",
+                        (tag, json.dumps(entry["war"], ensure_ascii=False) if entry["war"] is not None else None,
+                         entry["war_error"], stamp, stamp if entry["war_error"] is None else None,
+                         json.dumps(entry["raid"], ensure_ascii=False) if entry["raid"] is not None else None,
+                         entry["raid_error"], stamp, stamp if entry["raid_error"] is None else None))
+                db.commit()
+            return self.send_json(200, {"stored_clans": len(incoming), "observed_at": stamp})
         if self.path == "/api/modules":
             key = str(data.get("module_key", ""))
             name = str(data.get("name", "")).strip()
@@ -407,6 +501,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(403, {"error": "Berechtigung erforderlich"})
         try:
             data = self.read_json()
+        except PayloadTooLarge:
+            return self.send_json(413, {"error": "Request-Body ist zu groß"})
         except ValueError as error:
             return self.send_json(400, {"error": str(error)})
         if self.path == "/api/settings":

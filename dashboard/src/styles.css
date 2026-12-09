@@ -91,6 +91,8 @@ a { color: inherit; text-decoration: none; }
 .cell-sub { display: block; margin-top: 3px; }
 .muted { color: #92949a; }
 .link-percent { color: #c63e58; text-align: right; }
+.activity-updated { display: block; padding: 9px 0 3px; color: #85878d; font-size: 11px; }
+.activity-warning { margin: 12px 15px 0; color: #a45d12; font-size: 12px; }
 .surface-link { display: flex; align-items: center; justify-content: center; gap: 7px; width: 100%; min-height: 39px; border: 0; background: #fff; color: #777980; font-size: 12px; cursor: pointer; }
 .surface-link:hover { background: #fafafa; color: #34363a; }
 .upcoming-list { padding: 0 14px; }

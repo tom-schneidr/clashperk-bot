@@ -30,10 +30,11 @@ equivalent user authentication and role checks are implemented.
 
 ## Current API surface
 
-- `GET /api/health`, `GET /api/bootstrap`
+- `GET /api/health`, `GET /api/bootstrap`, `GET /api/activity`
 - `GET /api/feed` with optional `kind`, `q`, and `limit`
 - `GET /api/players?q=...` and `GET /api/players?tag=...` for saved family data
 - `GET/POST/DELETE /api/links` for private dashboard reads and bot-mediated account linking
+- `POST /api/collector/clan-activity` for complete, validated war and raid snapshots
 - `POST /api/clans`, `PUT /api/clans`, `DELETE /api/clans?tag=...`
 - `GET /api/restricted`, `POST /api/restricted`, `DELETE /api/restricted?tag=...`
 - `PUT /api/settings` for the internal-transfer visibility setting
@@ -53,16 +54,21 @@ service.
 
 The API and dashboard are a working foundation, not a complete ClashPerk clone.
 Module records are saved in SQLite, but the corresponding Discord actions and
-automations are not executed yet. Discord OAuth, live bot events, Clash of Clans
-API ingestion, and the dashboard's feature workflows must be implemented and
-verified before the candidate is suitable for the private test server or any VM.
+automations are not executed yet. Discord OAuth and most dashboard workflows
+remain incomplete. The roster and war/raid collectors have only been exercised
+with local fixture data; they have not been run against a live Clash of Clans
+API token. The candidate has not been connected to the private test server or
+any VM.
 
 `collector.py` and isolated systemd unit examples are now included for one-minute
 roster collection. They require a separate Clash of Clans API token and the local
 candidate admin token. Each cycle reads all configured clans first and submits
 only a complete snapshot; if any upstream clan request fails, it records no
-membership changes. The unit files are templates and have not been installed on
-the VM. See `.env.example` for variable names; never reuse production credentials.
+membership changes. A separate five-minute `activity_collector.py` reads the
+official current-war and capital-raid-season endpoints. It stores API failure
+codes without erasing the last successful response. Its unit and timer files
+are templates and have not been installed on the VM. See `.env.example` for
+variable names; never reuse production credentials.
 
 `discord_bot.py` is an optional publisher using the MIT-licensed `discord.py`
 package. It requires its own bot application/token and is bound to the configured

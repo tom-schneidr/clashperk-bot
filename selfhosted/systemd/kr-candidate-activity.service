@@ -1,0 +1,17 @@
+[Unit]
+Description=Collect war and raid status for the isolated candidate
+After=kr-candidate-api.service
+Wants=kr-candidate-api.service
+
+[Service]
+Type=oneshot
+User=kr-candidate
+Group=kr-candidate
+WorkingDirectory=/opt/kr-candidate
+EnvironmentFile=/etc/kr-candidate.env
+ExecStart=/usr/bin/python3 /opt/kr-candidate/selfhosted/activity_collector.py
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/kr-candidate

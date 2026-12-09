@@ -29,6 +29,7 @@ function App() {
   const navigate = useNavigate();
   const [clans, setClans] = useState([]);
   const [feedEvents, setFeedEvents] = useState([]);
+  const [activity, setActivity] = useState([]);
   const [lastCollectionAt, setLastCollectionAt] = useState(null);
   const [internalVisible, setInternalVisible] = useState(true);
   const [apiReady, setApiReady] = useState(false);
@@ -43,15 +44,23 @@ function App() {
 
   useEffect(() => {
     let alive = true;
-    Promise.all([api('/bootstrap'), api('/feed')]).then(([boot, feed]) => {
+    Promise.all([api('/bootstrap'), api('/feed'), api('/activity')]).then(([boot, feed, activityResult]) => {
       if (!alive) return;
       setClans(boot.clans.map((clan) => ({ ...clan, members: clan.member_count ?? 0, linked: clan.linked_count ?? 0 })));
       setLastCollectionAt(boot.last_collection_at);
       setInternalVisible(boot.settings.show_internal_switches !== false);
       setFeedEvents(feed.events);
+      setActivity(activityResult.clans);
       setApiReady(true);
     }).catch((error) => { if (alive) setApiError(error.message); });
     return () => { alive = false; };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    const refresh = () => api('/activity').then((result) => { if (alive) setActivity(result.clans); }).catch(() => {});
+    const timer = window.setInterval(refresh, 300_000);
+    return () => { alive = false; window.clearInterval(timer); };
   }, []);
 
   useEffect(() => {
@@ -110,8 +119,8 @@ function App() {
         {apiError && <div className="privacy-hint"><Shield size={17}/><span><strong>Verbindung zum Kandidatendienst fehlgeschlagen.</strong> Starte den lokalen Dienst. {apiError}</span></div>}
         {apiReady && <div className="data-source-note">Getrennte Kandidateninstanz · lokale Datenbank</div>}
         <Routes>
-          <Route path="/" element={<Overview clans={clans} lastCollectionAt={lastCollectionAt} onAdd={() => setAddClanOpen(true)} onSettings={() => navigate('/server-settings')} onManage={() => navigate('/clans')} />} />
-          <Route path="/overview" element={<Overview clans={clans} lastCollectionAt={lastCollectionAt} onAdd={() => setAddClanOpen(true)} onSettings={() => navigate('/server-settings')} onManage={() => navigate('/clans')} />} />
+          <Route path="/" element={<Overview clans={clans} activity={activity} lastCollectionAt={lastCollectionAt} onAdd={() => setAddClanOpen(true)} onSettings={() => navigate('/server-settings')} onManage={() => navigate('/clans')} />} />
+          <Route path="/overview" element={<Overview clans={clans} activity={activity} lastCollectionAt={lastCollectionAt} onAdd={() => setAddClanOpen(true)} onSettings={() => navigate('/server-settings')} onManage={() => navigate('/clans')} />} />
           <Route path="/logs" element={<ClanLogs events={feedEvents} internalVisible={internalVisible} onToggle={saveSwitches} onSettings={() => navigate('/server-settings')} onPrivateNote={showPrivateNote} onProfile={(tag) => navigate(`/players/${encodeURIComponent(tag)}`)} />} />
           <Route path="/clans" element={<ClansPage clans={clans} lastCollectionAt={lastCollectionAt} onAdd={() => { setEditingClan(null); setAddClanOpen(true); }} onEdit={(clan) => { setEditingClan(clan); setAddClanOpen(true); }} onOpenLogs={() => navigate('/logs')} />} />
           <Route path="/links" element={<LinksPage clans={clans} />} />
@@ -125,7 +134,7 @@ function App() {
           <Route path="/tickets" element={<CollectionPage moduleKey="tickets" title="Tickets" description="Private Supportbereiche für den Server vorbereiten." action="Ticketbereich anlegen" icon={Ticket} empty="Noch keine Ticketbereiche" />} />
           <Route path="/server-settings" element={<SettingsPage clans={clans} />} />
           <Route path="/tasks" element={<CollectionPage moduleKey="tasks" title="Aufgaben" description="Offene Aufgaben verknüpfter Spielkonten." action="Aufgabenansicht speichern" icon={CheckSquare} empty="Keine Aufgabenansicht eingerichtet" />} />
-          <Route path="/wars" element={<CollectionPage moduleKey="wars" title="Kriege" description="Kriegsstatus und Angriffe der ausgewählten Clans." action="Kriegsansicht anlegen" icon={Swords} empty="Noch keine Kriegsansichten" />} />
+          <Route path="/wars" element={<WarsPage clans={activity} />} />
           <Route path="/events" element={<CollectionPage moduleKey="events" title="Ereignisse" description="Spielereignisse für ausgewählte Clans vorbereiten." action="Ereignisregel anlegen" icon={CalendarDays} empty="Noch keine Ereignisregeln" />} />
           <Route path="/stats/rankings" element={<CollectionPage moduleKey="rankings" title="Ranglisten" description="Ranglisten für Spieler, Clans, Hauptstadt und Bauarbeiterbasis." action="Rangliste anlegen" icon={ChartNoAxesCombined} empty="Noch keine Ranglisten ausgewählt" />} />
           <Route path="/stats/legends" element={<CollectionPage moduleKey="legend-live" title="Legende Live" description="Live-Übersicht der Legendenliga vorbereiten." action="Ansicht anlegen" icon={Activity} empty="Noch keine Live-Ansicht eingerichtet" />} />
@@ -173,20 +182,20 @@ function Surface({ title, icon: Icon, tone = 'neutral', trailing, children, clas
   </section>;
 }
 
-function Overview({ clans, lastCollectionAt, onAdd, onSettings, onManage }) {
+function Overview({ clans, activity, lastCollectionAt, onAdd, onSettings, onManage }) {
   return <>
     <PageHeading title="Kreuzritter" subtitle={`${clans.length} ${clans.length === 1 ? 'Clan' : 'Clans'} in der Familie`} secondary={{ label: 'Einstellungen', icon: Settings }} action={{ label: 'Clan hinzufügen', icon: Plus }} onSecondary={onSettings} onAction={onAdd}/>
     <div className="overview-stack">
       <Surface title="Systemstatus" icon={CircleCheck} tone="blue" className="health-surface"><div className="surface-body health-copy">{!clans.length ? 'Noch keine Clans eingetragen.' : lastCollectionAt ? `Kader zuletzt abgerufen: ${new Date(lastCollectionAt).toLocaleString('de-DE')}.` : 'Clans sind eingetragen. Der erste Kaderabruf steht noch aus.'}</div></Surface>
       <Surface title="Clans in der Familie" icon={Shield} tone="violet" trailing={`${clans.length} ${clans.length === 1 ? 'Clan' : 'Clans'}`} className="clans-surface">
         <div className="table-scroll"><table className="data-table"><thead><tr><th>Clan</th><th>Krieg</th><th>Hauptstadt-Raid</th><th>Clanspiele</th><th>Verknüpft</th></tr></thead><tbody>
-          {clans.map((clan) => <tr key={clan.tag}><td><div className="clan-name-cell"><span className="war-dot"/><span><strong>{clan.name}</strong><small>{lastCollectionAt ? `${clan.members} Mitglieder` : 'Noch nicht synchronisiert'}</small></span></div></td><td className="muted">Noch keine Daten</td><td className="muted">Noch keine Daten</td><td className="muted">Noch keine Daten</td><td className="link-percent">{clan.linked || '–'}</td></tr>)}
+          {clans.map((clan) => { const status = activity.find((item) => item.tag === clan.tag); return <tr key={clan.tag}><td><div className="clan-name-cell"><span className="war-dot"/><span><strong>{clan.name}</strong><small>{lastCollectionAt ? `${clan.members} Mitglieder` : 'Noch nicht synchronisiert'}</small></span></div></td><td><ActivitySummary kind="war" item={status}/></td><td><ActivitySummary kind="raid" item={status}/></td><td className="muted">Noch keine Daten</td><td className="link-percent">{clan.linked || '–'}</td></tr>; })}
         </tbody></table></div>
         {!clans.length && <div className="empty-state"><Shield size={24}/><strong>Familie einrichten</strong><span>Füge alle Familienclans hinzu, bevor du Snapshots aufnimmst.</span></div>}
         <button className="surface-link" onClick={onManage}>Clans verwalten <ChevronRight size={15}/></button>
       </Surface>
       <Surface title="Kommende Ereignisse" icon={CalendarDays} tone="blue" trailing="Lokale Zeit">
-        <div className="empty-state"><CalendarDays size={24}/><strong>Kalender noch nicht verbunden</strong><span>Hier erscheinen Spielereignisse nach dem Anschluss der Clash-of-Clans-API.</span></div>
+        <div className="empty-state"><CalendarDays size={24}/><strong>Spielkalender noch nicht importiert</strong><span>Aktuelle Kriegs- und Hauptstadt-Raid-Daten erscheinen oben. Saison- und Spielevents folgen mit dem Kalender-Modul.</span></div>
         <button className="surface-link" onClick={onSettings}>Einstellungen <ChevronRight size={15}/></button>
       </Surface>
       <Surface title="Einrichtung" icon={CircleCheck} trailing={`${clans.length ? 1 : 0} von 6 erledigt`}>
@@ -200,6 +209,46 @@ function Overview({ clans, lastCollectionAt, onAdd, onSettings, onManage }) {
         ].map(([label, detail, done, path]) => <NavLink to={path} className="setup-row" key={label}><span className={`setup-check ${done ? 'done' : ''}`}>{done && <Check size={13}/>}</span><strong>{label}</strong><small>{detail}</small><ChevronRight size={15}/></NavLink>)}</div>
       </Surface>
     </div>
+  </>;
+}
+
+function warLabel(data) {
+  return ({ inWar: 'Im Krieg', preparation: 'Vorbereitung', warEnded: 'Beendet', notInWar: 'Kein Krieg' })[data?.state] ?? data?.state ?? 'Unbekannt';
+}
+
+function formatGameTime(value) {
+  if (!value) return 'offen';
+  const compact = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(?:\.\d+)?Z$/.exec(value);
+  const date = compact
+    ? new Date(Date.UTC(Number(compact[1]), Number(compact[2]) - 1, Number(compact[3]), Number(compact[4]), Number(compact[5]), Number(compact[6])))
+    : new Date(value);
+  return Number.isNaN(date.valueOf()) ? value : date.toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' });
+}
+
+function ActivitySummary({ kind, item }) {
+  if (!item) return <span className="muted">Noch keine Daten</span>;
+  const error = item[`${kind}_error`];
+  const value = kind === 'war' ? item.war : item.raid?.items?.[0];
+  if (error && !value) return <span className="muted" title={`Letzte Abfrage: ${error}`}>API nicht verfügbar</span>;
+  if (!value) return <span className="muted">Noch keine Daten</span>;
+  if (kind === 'war') return <><strong className={value.state === 'inWar' ? 'war-status' : ''}>{warLabel(value)}{error ? ' · veraltet' : ''}</strong>{value.opponent?.name && <small>gegen {value.opponent.name}</small>}</>;
+  const state = value.state === 'ongoing' ? 'Läuft' : value.state === 'ended' ? 'Beendet' : value.state ?? 'Raid-Wochenende';
+  return <><strong>{state}{error ? ' · veraltet' : ''}</strong>{Number.isFinite(value.capitalTotalLoot) && <small>{value.capitalTotalLoot.toLocaleString('de-DE')} Hauptstadtgold</small>}</>;
+}
+
+function WarsPage({ clans }) {
+  return <>
+    <PageHeading title="Kriege" subtitle="Aktueller Kriegsstatus aller eingetragenen Familienclans." />
+    {clans.length ? <div className="overview-stack">{clans.map((item) => {
+      const war = item.war;
+      const members = [...(war?.clan?.members ?? [])].sort((a, b) => (b.attacks?.length ?? 0) - (a.attacks?.length ?? 0));
+      return <Surface key={item.tag} title={item.name} icon={Swords} tone="blue" trailing={item.war_error ? `Veraltete Daten · ${item.war_error}` : war ? warLabel(war) : 'Noch nicht abgerufen'}>
+        {item.war_error && war && <p className="activity-warning">Die letzte API-Abfrage ist fehlgeschlagen. Angezeigt wird der zuletzt erfolgreiche Stand.</p>}
+        {war?.state === 'notInWar' ? <div className="empty-state"><Swords size={23}/><strong>Kein laufender Krieg</strong><span>Zuletzt geprüft: {item.war_checked_at ? new Date(item.war_checked_at).toLocaleString('de-DE') : 'unbekannt'}</span></div>
+          : war ? <div className="clan-list"><article className="clan-row"><div className="clan-detail"><strong>{war.clan?.name ?? item.name} {war.clan?.stars ?? 0} : {war.opponent?.stars ?? 0} {war.opponent?.name ?? 'Gegner'}</strong><small>{war.teamSize ?? '–'} Spieler · {war.attacksPerMember ?? 1} Angriffe pro Spieler · {war.state === 'preparation' ? `Start ${formatGameTime(war.startTime)}` : `Ende ${formatGameTime(war.endTime)}`}</small></div></article>{members.slice(0, 12).map((member) => <article className="clan-row" key={member.tag}><div className="clan-detail"><strong>{member.name}</strong><small>{member.attacks?.length ?? 0} Angriffe · {member.opponentAttacks ?? 0} gegnerische Angriffe</small></div></article>)}<small className="activity-updated">Letzte erfolgreiche Abfrage: {item.war_success_at ? new Date(item.war_success_at).toLocaleString('de-DE') : 'keine'}</small></div>
+          : <div className="empty-state"><Swords size={23}/><strong>{item.war_error ? 'Kriegsdaten nicht verfügbar' : 'Noch keine Kriegsdaten'}</strong><span>{item.war_error ? 'Die API-Abfrage ist fehlgeschlagen. Frühere erfolgreiche Daten bleiben gespeichert.' : 'Der Aktivitäts-Collector hat den Clan noch nicht abgefragt.'}</span></div>}
+    </Surface>; })}</div> : <Surface title="Kriege" icon={Swords} tone="blue"><div className="empty-state"><Swords size={23}/><strong>Keine Clans eingerichtet</strong><span>Füge zuerst Familienclans hinzu.</span></div></Surface>}
+    <div className="privacy-hint"><Clock3 size={17}/><span>Kriegsdaten stammen aus der offiziellen Clash-of-Clans-API. Der Kandidaten-Collector fragt sie alle fünf Minuten ab; die API kann Änderungen verzögert bereitstellen.</span></div>
   </>;
 }
 

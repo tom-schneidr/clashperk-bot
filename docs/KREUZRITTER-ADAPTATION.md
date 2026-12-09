@@ -34,8 +34,8 @@ Target the existing free VM stack where feasible: Python 3.12, SQLite, systemd, 
 - Upstream repository: `https://github.com/clashperk/clashperk-bot`, cloned at commit `e1723f1` on 2026-12-09.
 - Upstream `LICENSE` is MIT, copyright 2024 ClashPerk. Preserve it and the required notices for reused source.
 - The bot source contains command families for activity, auto-roles, categories, config, CWL, export, flags, giveaways, history, leaderboards, legend, account links, reminders, rosters, search, setup, summary, tickets, and utilities.
-- The browser dashboard is not present in the bot repository. The currently published GitHub org listing contains no `clashperk-client` or `service-backend` repository; those names appeared only in stale search-index results. The dashboard must be implemented separately from observed screens and documented workflows.
-- Upstream bot currently relies on MongoDB, ClickHouse, Redis, internal ClashPerk APIs, image-generation APIs, and integrations that are not available to a standalone fork. These need replacement, removal, or a clear disabled state before the candidate can run independently.
+- The browser dashboard is not present in the bot repository. Search-index and org-page results mention `clashperk-client` and `service-backend`, but unauthenticated GitHub API and `git ls-remote` checks for those exact repositories returned 404/repository-not-found. Their source and license could not be verified, so they are not included in this fork and their code must not be reused unless access and a compatible license are confirmed.
+- Upstream bot currently relies on MongoDB, ClickHouse, Redis, internal ClashPerk APIs, image-generation APIs, and integrations that are not available to a standalone fork. These need replacement, removal, or a clear disabled state before the candidate can run independently. The upstream also requires Node.js >=22, while the current VM inventory showed Node.js 18; a full upstream deployment would therefore require a runtime upgrade, which is outside the lightweight existing VM stack.
 - The `locales` submodule points to a public repository with no declared license. Do not copy its translation files unless the licensing state is resolved. The default `npm run build` compiles TypeScript successfully but its postbuild locale exporter fails because the submodule content is absent. The isolated typecheck and alias-resolution commands pass.
 
 ## Feature parity checklist
@@ -43,7 +43,7 @@ Target the existing free VM stack where feasible: Python 3.12, SQLite, systemd, 
 ### Discord server management
 
 - Server overview, multi-clan management, categories, account links, rosters, reminders, clan logs, server logs, buttons, auto-roles, flags, giveaways, tickets, and server settings.
-- War and CWL tracking/logs, raid-weekend activity, Clan Games, game events, and setup diagnostics.
+- Current war overview and latest capital-raid status have local API storage and dashboard rendering; live API polling is not yet credential-verified. War/CWL logs, attack notifications, raid-weekend contribution details, Clan Games, game events, and setup diagnostics remain incomplete.
 
 ### Player, clan, and account tools
 
@@ -75,8 +75,11 @@ return card, never its comment.
 `selfhosted/collector.py` reads every configured clan roster from the official
 Clash of Clans API and submits one complete snapshot. It exits without submitting
 if any source request fails. One-minute systemd unit templates are included but
-have not been installed. The dashboard reads clan/settings/feed state from this
-API, supports clan registration and the internal-switch setting, and has a
+have not been installed. `activity_collector.py` independently fetches current
+war and capital-raid-season responses every five minutes. A failed endpoint is
+recorded per clan without overwriting the last successful response. The dashboard
+reads clan/settings/feed and activity state from this API, supports clan
+registration and the internal-switch setting, and has a
 private restricted-player management screen behind a candidate-only bearer
 token. This is a local admin gate, not the required Discord role authorization.
 The dashboard also has local-player search/profile endpoints backed only by
@@ -111,8 +114,14 @@ Manual smoke checks with disposable test tags and a temporary database verified:
 - account-link API checks family membership, prevents duplicate ownership, and
   permits unlinking only for the matching Discord user.
 - the Vite dashboard production build and Python syntax compile succeed.
+- a simulated collector API check rejects repeated empty clan entries, accepts
+  a valid baseline and snapshots larger than 64 KB, returns HTTP 413 for
+  oversized requests, and stores war/raid data without a live account token.
+- a failed war endpoint preserves its last successful payload while recording
+  the new error; browser verification shows the cached war as stale and keeps
+  the capital-raid summary visible alongside the warning.
 
 Still incomplete: Discord OAuth for dashboard access, live Clash of Clans API
-credentials/data, most ClashPerk dashboard
+credential/data verification, most ClashPerk dashboard
 modules and their backing workflows, and verification in Tom Pro Discord Dev.
 No VM service, production server, current bot, or Discord message was changed.

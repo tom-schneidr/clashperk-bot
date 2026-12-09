@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh war and capital raid data every five minutes
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=300s
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
