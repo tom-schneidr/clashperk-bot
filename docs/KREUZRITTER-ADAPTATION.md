@@ -43,7 +43,7 @@ Target the existing free VM stack where feasible: Python 3.12, SQLite, systemd, 
 ### Discord server management
 
 - Server overview, multi-clan management, categories, account links, rosters, reminders, clan logs, server logs, buttons, auto-roles, flags, giveaways, tickets, and server settings.
-- Current war overview and latest capital-raid status have local API storage and dashboard rendering; live API polling is not yet credential-verified. War/CWL logs, attack notifications, raid-weekend contribution details, Clan Games, game events, and setup diagnostics remain incomplete.
+- Current war overview and capital-raid summaries have local API storage and dashboard rendering, including raid-member attacks and capital gold. Live API polling is not yet credential-verified. War/CWL logs, attack notifications, raid-history graphics, Clan Games, game events, and setup diagnostics remain incomplete.
 
 ### Player, clan, and account tools
 

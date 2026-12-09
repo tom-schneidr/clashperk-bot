@@ -66,7 +66,9 @@ candidate admin token. Each cycle reads all configured clans first and submits
 only a complete snapshot; if any upstream clan request fails, it records no
 membership changes. A separate five-minute `activity_collector.py` reads the
 official current-war and capital-raid-season endpoints. It stores API failure
-codes without erasing the last successful response. Its unit and timer files
+codes without erasing the last successful response. The dashboard displays
+war attacks and raid-weekend member attacks/capital gold from the stored response.
+Its unit and timer files
 are templates and have not been installed on the VM. See `.env.example` for
 variable names; never reuse production credentials.
 

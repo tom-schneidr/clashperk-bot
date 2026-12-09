@@ -93,6 +93,16 @@ a { color: inherit; text-decoration: none; }
 .link-percent { color: #c63e58; text-align: right; }
 .activity-updated { display: block; padding: 9px 0 3px; color: #85878d; font-size: 11px; }
 .activity-warning { margin: 12px 15px 0; color: #a45d12; font-size: 12px; }
+.raid-summary { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); border-bottom: 1px solid #eff0f2; }
+.raid-summary>div { display: grid; gap: 5px; padding: 14px 16px; border-right: 1px solid #eff0f2; }
+.raid-summary>div:last-child { border: 0; }
+.raid-summary small { color: #85878d; font-size: 11px; }
+.raid-summary strong { color: #292a2e; font-size: 15px; font-weight: 600; }
+.raid-members { min-width: 100%; table-layout: fixed; }
+.raid-members th, .raid-members td { white-space: normal; }
+.raid-members th:first-child, .raid-members td:first-child { width: 45%; min-width: 0; }
+.raid-members th:nth-child(2), .raid-members td:nth-child(2) { width: 24%; text-align: right; }
+.raid-members th:nth-child(3), .raid-members td:nth-child(3) { width: 31%; text-align: right; }
 .surface-link { display: flex; align-items: center; justify-content: center; gap: 7px; width: 100%; min-height: 39px; border: 0; background: #fff; color: #777980; font-size: 12px; cursor: pointer; }
 .surface-link:hover { background: #fafafa; color: #34363a; }
 .upcoming-list { padding: 0 14px; }
@@ -237,6 +247,7 @@ a { color: inherit; text-decoration: none; }
   .surface-icon { width: 29px; height: 29px; border-radius: 10px; }
   .surface-trailing { font-size: 11px; }
   .data-table { min-width: 640px; }
+  .raid-members { min-width: 100%; }
   .data-table th { padding: 0 12px; }
   .data-table td { padding: 8px 12px; }
   .table-scroll { overscroll-behavior-x: contain; }
@@ -264,6 +275,9 @@ a { color: inherit; text-decoration: none; }
   .settings-nav button { flex: 0 0 auto; gap: 6px; }
   .form-grid { align-items: stretch; flex-direction: column; }
   .profile-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .raid-summary { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .raid-summary>div:nth-child(2) { border-right: 0; }
+  .raid-summary>div:nth-child(-n+2) { border-bottom: 1px solid #eff0f2; }
   .player-top { align-items: flex-start; flex-wrap: wrap; }
   .player-top>div:nth-child(2) { min-width: calc(100% - 75px); }
   .player-top h1 { font-size: 21px; }

@@ -16,7 +16,7 @@ const sections = [
     ['Schaltflächen', '/buttons', CheckSquare], ['Auto-Rollen', '/auto-roles', Crown], ['Sperrvermerke', '/flags', Flag],
     ['Verlosungen', '/giveaways', Gift], ['Tickets', '/tickets', Ticket], ['Servereinstellungen', '/server-settings', Settings],
   ]},
-  { title: 'Entdecken', items: [['Aufgaben', '/tasks', CheckSquare], ['Kriege', '/wars', Swords], ['Ereignisse', '/events', CalendarDays]] },
+  { title: 'Entdecken', items: [['Aufgaben', '/tasks', CheckSquare], ['Kriege', '/wars', Swords], ['Hauptstadt-Raids', '/raids', Activity], ['Ereignisse', '/events', CalendarDays]] },
   { title: 'Statistiken', items: [['Ranglisten', '/stats/rankings', ChartNoAxesCombined], ['Legende Live', '/stats/legends', Activity], ['Saisonberichte', '/stats/reports/legend-league', Archive]] },
 ];
 
@@ -135,6 +135,7 @@ function App() {
           <Route path="/server-settings" element={<SettingsPage clans={clans} />} />
           <Route path="/tasks" element={<CollectionPage moduleKey="tasks" title="Aufgaben" description="Offene Aufgaben verknüpfter Spielkonten." action="Aufgabenansicht speichern" icon={CheckSquare} empty="Keine Aufgabenansicht eingerichtet" />} />
           <Route path="/wars" element={<WarsPage clans={activity} />} />
+          <Route path="/raids" element={<CapitalRaidsPage clans={activity} />} />
           <Route path="/events" element={<CollectionPage moduleKey="events" title="Ereignisse" description="Spielereignisse für ausgewählte Clans vorbereiten." action="Ereignisregel anlegen" icon={CalendarDays} empty="Noch keine Ereignisregeln" />} />
           <Route path="/stats/rankings" element={<CollectionPage moduleKey="rankings" title="Ranglisten" description="Ranglisten für Spieler, Clans, Hauptstadt und Bauarbeiterbasis." action="Rangliste anlegen" icon={ChartNoAxesCombined} empty="Noch keine Ranglisten ausgewählt" />} />
           <Route path="/stats/legends" element={<CollectionPage moduleKey="legend-live" title="Legende Live" description="Live-Übersicht der Legendenliga vorbereiten." action="Ansicht anlegen" icon={Activity} empty="Noch keine Live-Ansicht eingerichtet" />} />
@@ -249,6 +250,31 @@ function WarsPage({ clans }) {
           : <div className="empty-state"><Swords size={23}/><strong>{item.war_error ? 'Kriegsdaten nicht verfügbar' : 'Noch keine Kriegsdaten'}</strong><span>{item.war_error ? 'Die API-Abfrage ist fehlgeschlagen. Frühere erfolgreiche Daten bleiben gespeichert.' : 'Der Aktivitäts-Collector hat den Clan noch nicht abgefragt.'}</span></div>}
     </Surface>; })}</div> : <Surface title="Kriege" icon={Swords} tone="blue"><div className="empty-state"><Swords size={23}/><strong>Keine Clans eingerichtet</strong><span>Füge zuerst Familienclans hinzu.</span></div></Surface>}
     <div className="privacy-hint"><Clock3 size={17}/><span>Kriegsdaten stammen aus der offiziellen Clash-of-Clans-API. Der Kandidaten-Collector fragt sie alle fünf Minuten ab; die API kann Änderungen verzögert bereitstellen.</span></div>
+  </>;
+}
+
+function CapitalRaidsPage({ clans }) {
+  return <>
+    <PageHeading title="Hauptstadt-Raids" subtitle="Aktuelles und zuletzt veröffentlichtes Raid-Wochenende pro Familienclan." />
+    {clans.length ? <div className="overview-stack">{clans.map((item) => {
+      const season = item.raid?.items?.[0];
+      const members = [...(season?.members ?? [])].sort((a, b) => (b.capitalResourcesLooted ?? 0) - (a.capitalResourcesLooted ?? 0));
+      const trailing = item.raid_error ? `Veraltete Daten · ${item.raid_error}` : season?.state === 'ongoing' ? 'Läuft' : season?.state === 'ended' ? 'Beendet' : 'Noch nicht abgerufen';
+      return <Surface key={item.tag} title={item.name} icon={Activity} tone="green" trailing={trailing}>
+        {item.raid_error && season && <p className="activity-warning">Die letzte Raid-Abfrage ist fehlgeschlagen. Angezeigt wird der zuletzt erfolgreiche Stand.</p>}
+        {season ? <>
+          <div className="raid-summary">
+            <div><small>Hauptstadtgold</small><strong>{Number(season.capitalTotalLoot ?? 0).toLocaleString('de-DE')}</strong></div>
+            <div><small>Abgeschlossene Raids</small><strong>{season.raidsCompleted ?? '–'}</strong></div>
+            <div><small>Angriffe</small><strong>{season.totalAttacks ?? '–'}</strong></div>
+            <div><small>Mitglieder</small><strong>{members.length}</strong></div>
+          </div>
+          {members.length ? <div className="table-scroll"><table className="data-table member-table raid-members"><thead><tr><th>Spieler</th><th>Angriffe</th><th>Hauptstadtgold</th></tr></thead><tbody>{members.map((member) => <tr key={member.tag}><td><div className="clan-name-cell"><span><strong>{member.name}</strong><small>{member.tag}</small></span></div></td><td>{member.attacks ?? 0} / {(member.attackLimit ?? 0) + (member.bonusAttackLimit ?? 0)}</td><td>{Number(member.capitalResourcesLooted ?? 0).toLocaleString('de-DE')}</td></tr>)}</tbody></table></div> : <div className="empty-state"><Users size={22}/><strong>Keine Spielerwerte im API-Ergebnis</strong><span>Das Raid-Wochenende ist vorhanden, enthält aber keine Mitgliedsübersicht.</span></div>}
+          <small className="activity-updated">{formatGameTime(season.startTime)} – {formatGameTime(season.endTime)} · letzte erfolgreiche Abfrage: {item.raid_success_at ? new Date(item.raid_success_at).toLocaleString('de-DE') : 'keine'}</small>
+        </> : <div className="empty-state"><Activity size={22}/><strong>{item.raid_error ? 'Raid-Daten nicht verfügbar' : 'Noch keine Raid-Daten'}</strong><span>{item.raid_error ? 'Die API-Abfrage ist fehlgeschlagen. Frühere erfolgreiche Daten bleiben gespeichert.' : 'Der Aktivitäts-Collector hat den Clan noch nicht abgefragt.'}</span></div>}
+      </Surface>;
+    })}</div> : <Surface title="Hauptstadt-Raids" icon={Activity} tone="green"><div className="empty-state"><Activity size={22}/><strong>Keine Clans eingerichtet</strong><span>Füge zuerst Familienclans hinzu.</span></div></Surface>}
+    <div className="privacy-hint"><Clock3 size={17}/><span>Angriffe und Hauptstadtgold stammen aus dem offiziellen Raid-Saison-Endpunkt. Die API veröffentlicht nur den aktuellen beziehungsweise letzten Datensatz und kann Werte verzögert aktualisieren.</span></div>
   </>;
 }
 
