@@ -8,9 +8,12 @@ test/
 .DS_Store
 .sentryclirc
 .env.*
+!.env.example
 scripts/sql/
 service-account.json
 clashperk.code-workspace
 .claude/**/*.local.json
 .claude/**/*.local.md
 docs/*.local.md
+selfhosted/data/
+__pycache__/

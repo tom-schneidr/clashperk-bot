@@ -1,0 +1,22 @@
+[Unit]
+Description=Kreuzritter isolated candidate Discord bot
+After=kr-candidate-api.service network.target
+Wants=kr-candidate-api.service
+
+[Service]
+Type=simple
+User=kr-candidate
+Group=kr-candidate
+WorkingDirectory=/opt/kr-candidate
+EnvironmentFile=/etc/kr-candidate.env
+ExecStart=/opt/kr-candidate/.venv/bin/python /opt/kr-candidate/selfhosted/discord_bot.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/kr-candidate
+
+[Install]
+WantedBy=multi-user.target
