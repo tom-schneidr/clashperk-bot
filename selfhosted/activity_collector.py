@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Poll current clan war and capital raid data without external services."""
+"""Poll clan profiles, current wars and capital raid data using the official API."""
 
 from __future__ import annotations
 
@@ -61,10 +61,13 @@ def run() -> int:
     for clan in clans:
         tag = str(clan["tag"]).strip().upper()
         encoded = quote(tag, safe="")
+        profile, profile_error = get_game_data(f"/clans/{encoded}")
         war, war_error = get_game_data(f"/clans/{encoded}/currentwar")
         raid, raid_error = get_game_data(f"/clans/{encoded}/capitalraidseasons?limit=1")
         entries.append({
             "clan_tag": tag,
+            "clan": profile,
+            "clan_error": profile_error,
             "war": war,
             "war_error": war_error,
             "raid": raid,
@@ -72,8 +75,8 @@ def run() -> int:
         })
 
     result = post_local({"clans": entries})
-    failures = sum(int(item["war_error"] is not None) + int(item["raid_error"] is not None) for item in entries)
-    print(f"Clan activity saved: {result['stored_clans']} clans, {failures} unavailable endpoints.")
+    failures = sum(int(item["clan_error"] is not None) + int(item["war_error"] is not None) + int(item["raid_error"] is not None) for item in entries)
+    print(f"Clan activity saved: {result['stored_clans']} clans, {result['clan_progress_events_created']} progress events, {failures} unavailable endpoints.")
     return 0
 
 

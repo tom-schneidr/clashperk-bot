@@ -110,6 +110,8 @@ class CandidateBot(commands.Bot):
         with database() as db:
             db.execute("CREATE TABLE IF NOT EXISTS bot_state(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
             db.execute("INSERT OR IGNORE INTO bot_state(key,value) SELECT 'feed_cursor', CAST(COALESCE(MAX(id),0) AS TEXT) FROM feed_events")
+            db.execute("INSERT OR IGNORE INTO bot_state(key,value) SELECT 'clan_activity_cursor', CAST(COALESCE(MAX(id),0) AS TEXT) FROM clan_events")
+            db.execute("INSERT OR IGNORE INTO bot_state(key,value) SELECT 'clan_progress_cursor', CAST(COALESCE(MAX(id),0) AS TEXT) FROM clan_progress_events")
         self.publish_feed.start()
 
     @tasks.loop(seconds=60)
@@ -129,6 +131,24 @@ class CandidateBot(commands.Bot):
                 "SELECT id,player_tag,player_name,kind,from_clan,to_clan,occurred_at,payload FROM feed_events WHERE id>? ORDER BY id LIMIT 20",
                 (int(cursor[0]),),
             ).fetchall()
+            progress_cursor = db.execute("SELECT value FROM bot_state WHERE key='clan_progress_cursor'").fetchone()
+            if progress_cursor is None:
+                highest = db.execute("SELECT COALESCE(MAX(id),0) FROM clan_progress_events").fetchone()[0]
+                db.execute("INSERT INTO bot_state(key,value) VALUES('clan_progress_cursor',?)", (str(highest),))
+                progress_rows = []
+            else:
+                progress_rows = db.execute("""SELECT id,clan_tag,clan_name,kind,before_value,after_value,occurred_at
+                    FROM clan_progress_events WHERE id>? ORDER BY id LIMIT 20""", (int(progress_cursor[0]),)).fetchall()
+            activity_cursor = db.execute("SELECT value FROM bot_state WHERE key='clan_activity_cursor'").fetchone()
+            if activity_cursor is None:
+                highest = db.execute("SELECT COALESCE(MAX(id),0) FROM clan_events").fetchone()[0]
+                db.execute("INSERT INTO bot_state(key,value) VALUES('clan_activity_cursor',?)", (str(highest),))
+                activity_rows = []
+            else:
+                activity_rows = db.execute("""SELECT e.id,e.player_tag,e.player_name,e.clan_tag,c.name,e.kind,
+                    e.before_value,e.after_value,e.occurred_at
+                    FROM clan_events e JOIN clans c ON c.tag=e.clan_tag
+                    WHERE e.id>? ORDER BY e.id LIMIT 20""", (int(activity_cursor[0]),)).fetchall()
         for event in rows:
             event_id, tag, name, kind, from_clan, to_clan, occurred, raw_payload = event
             with database() as db:
@@ -169,6 +189,37 @@ class CandidateBot(commands.Bot):
                 embed.add_field(name="Spielerdaten", value=facts, inline=False)
             await channel.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
             await self.advance(event_id)
+        for event in progress_rows:
+            event_id, clan_tag, clan_name, kind, before_value, after_value, occurred = event
+            if kind == "clan_level_upgrade":
+                description = f"Clan-Level von **{before_value}** auf **{after_value}** erhöht."
+            else:
+                description = f"Hauptstadthalle von **{before_value}** auf **{after_value}** verbessert."
+            embed = discord.Embed(
+                title=clan_name,
+                description=description,
+                color=0x3498DB,
+                timestamp=datetime.fromisoformat(occurred),
+            )
+            embed.set_footer(text=f"Clan-Fortschritt · {clan_tag}")
+            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+            await self.advance_progress(event_id)
+        for event in activity_rows:
+            event_id, tag, name, clan_tag, clan_name, kind, before_value, after_value, occurred = event
+            if kind == "role_change":
+                description = f"Rolle geändert: **{self.role_name(before_value)}** → **{self.role_name(after_value)}**."
+            else:
+                description = f"Rathaus von **{before_value}** auf **{after_value}** verbessert."
+            embed = discord.Embed(
+                title=f"{name} ({tag})",
+                description=description,
+                color=0x3498DB,
+                timestamp=datetime.fromisoformat(occurred),
+            )
+            embed.add_field(name="Clan", value=clan_name, inline=False)
+            embed.set_footer(text=f"Clan-Verlauf · {clan_tag}")
+            await channel.send(embed=embed, view=self.profile_view(tag), allowed_mentions=discord.AllowedMentions.none())
+            await self.advance_clan_activity(event_id)
 
     @staticmethod
     def profile_url(tag: str) -> str:
@@ -179,9 +230,21 @@ class CandidateBot(commands.Bot):
         view.add_item(discord.ui.Button(label="Profil ansehen", style=discord.ButtonStyle.link, url=self.profile_url(tag)))
         return view
 
+    @staticmethod
+    def role_name(role: str) -> str:
+        return {"member": "Mitglied", "elder": "Ältester", "coLeader": "Co-Leader", "leader": "Anführer"}.get(role, role)
+
     async def advance(self, event_id: int) -> None:
         with database() as db:
             db.execute("INSERT INTO bot_state(key,value) VALUES('feed_cursor',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(event_id),))
+
+    async def advance_progress(self, event_id: int) -> None:
+        with database() as db:
+            db.execute("INSERT INTO bot_state(key,value) VALUES('clan_progress_cursor',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(event_id),))
+
+    async def advance_clan_activity(self, event_id: int) -> None:
+        with database() as db:
+            db.execute("INSERT INTO bot_state(key,value) VALUES('clan_activity_cursor',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(event_id),))
 
     @publish_feed.before_loop
     async def before_publish_feed(self) -> None:

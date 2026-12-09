@@ -12,22 +12,44 @@ import json
 import os
 import re
 import sqlite3
+import urllib.error
+import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 ROOT = Path(__file__).resolve().parent
 DB_PATH = Path(os.environ.get("KR_CANDIDATE_DB", ROOT / "data" / "candidate.sqlite3"))
 HOST = os.environ.get("KR_CANDIDATE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("KR_CANDIDATE_PORT", "8765"))
 ADMIN_TOKEN = os.environ.get("KR_CANDIDATE_ADMIN_TOKEN", "")
+COC_API_BASE = os.environ.get("COC_API_BASE", "https://api.clashofclans.com/v1").rstrip("/")
+COC_API_TOKEN = os.environ.get("COC_API_TOKEN", "")
+PLAYER_CACHE_SECONDS = max(0, int(os.environ.get("KR_CANDIDATE_PLAYER_CACHE_SECONDS", "1800")))
 TAG_RE = re.compile(r"^#[0289PYLQGRJCUV]{5,}$")
+PLAYER_PROFILE_FIELDS = (
+    "tag", "name", "expLevel", "trophies", "bestTrophies", "warStars",
+    "attackWins", "defenseWins", "townHallLevel", "townHallWeaponLevel",
+    "builderHallLevel", "builderBaseTrophies", "bestBuilderBaseTrophies",
+    "donations", "donationsReceived", "clanCapitalContributions", "role",
+    "warPreference", "clan", "league", "leagueTier", "builderBaseLeague",
+    "legendStatistics", "troops", "heroes", "heroEquipment", "spells",
+    "achievements", "labels", "playerHouse",
+)
 MODULE_KEYS = {
     "rosters", "reminders", "server-logs", "buttons", "auto-roles",
     "giveaways", "tickets", "tasks", "wars", "events", "rankings",
     "legend-live", "season-recaps", "link-parsing", "messages",
+}
+RANKING_METRICS = {
+    "trophies": ("Trophäen", "trophies", "trophies"),
+    "town_hall": ("Rathaus", "town_hall", "townHallLevel"),
+    "donations": ("Spenden · Saison", "donations", "donations"),
+    "received": ("Erhalten · Saison", "received", "donationsReceived"),
+    "war_stars": ("Kriegssterne", None, "warStars"),
+    "capital_contributions": ("Hauptstadtbeiträge", None, "clanCapitalContributions"),
 }
 
 
@@ -77,6 +99,17 @@ def initialize() -> None:
                 occurred_at TEXT NOT NULL,
                 payload TEXT NOT NULL DEFAULT '{}'
             );
+            CREATE TABLE IF NOT EXISTS clan_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                player_tag TEXT NOT NULL,
+                player_name TEXT NOT NULL,
+                clan_tag TEXT NOT NULL REFERENCES clans(tag) ON DELETE CASCADE,
+                kind TEXT NOT NULL CHECK(kind IN ('role_change','town_hall_upgrade')),
+                before_value TEXT NOT NULL,
+                after_value TEXT NOT NULL,
+                occurred_at TEXT NOT NULL,
+                payload TEXT NOT NULL DEFAULT '{}'
+            );
             CREATE TABLE IF NOT EXISTS current_memberships (
                 player_tag TEXT PRIMARY KEY,
                 player_name TEXT NOT NULL,
@@ -90,6 +123,10 @@ def initialize() -> None:
             );
             CREATE TABLE IF NOT EXISTS clan_activity (
                 clan_tag TEXT PRIMARY KEY REFERENCES clans(tag) ON DELETE CASCADE,
+                clan_data TEXT,
+                clan_error TEXT,
+                clan_checked_at TEXT,
+                clan_success_at TEXT,
                 war_data TEXT,
                 war_error TEXT,
                 war_checked_at TEXT,
@@ -98,6 +135,20 @@ def initialize() -> None:
                 raid_error TEXT,
                 raid_checked_at TEXT,
                 raid_success_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS clan_progress_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                clan_tag TEXT NOT NULL REFERENCES clans(tag) ON DELETE CASCADE,
+                clan_name TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('clan_level_upgrade','capital_hall_upgrade')),
+                before_value INTEGER NOT NULL,
+                after_value INTEGER NOT NULL,
+                occurred_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS player_profile_cache (
+                player_tag TEXT PRIMARY KEY,
+                profile TEXT NOT NULL,
+                fetched_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS restricted_players (
                 player_tag TEXT PRIMARY KEY,
@@ -123,6 +174,10 @@ def initialize() -> None:
             );
             INSERT OR IGNORE INTO settings(key, value) VALUES ('show_internal_switches', 'true');
         """)
+        columns = {row[1] for row in db.execute("PRAGMA table_info(clan_activity)")}
+        for name in ("clan_data", "clan_error", "clan_checked_at", "clan_success_at"):
+            if name not in columns:
+                db.execute(f"ALTER TABLE clan_activity ADD COLUMN {name} TEXT")
 
 
 def now_iso() -> str:
@@ -131,6 +186,53 @@ def now_iso() -> str:
 
 class PayloadTooLarge(Exception):
     pass
+
+
+class PlayerProfileError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+def fetch_player_profile(tag: str) -> dict:
+    """Fetch one public profile from Supercell's official API."""
+    if not COC_API_TOKEN:
+        raise PlayerProfileError(503, "Der offizielle Clash-of-Clans-API-Token ist nicht eingerichtet.")
+    request = urllib.request.Request(
+        f"{COC_API_BASE}/players/{quote(tag, safe='')}",
+        headers={"Authorization": f"Bearer {COC_API_TOKEN}", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=12) as response:
+            raw = response.read(2_000_001)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            raise PlayerProfileError(404, "Die Clash-of-Clans-API kennt diesen Spieler-Tag nicht.") from None
+        if error.code in (401, 403):
+            raise PlayerProfileError(503, "Der konfigurierte API-Token wurde von Supercell abgelehnt.") from None
+        if error.code == 429:
+            raise PlayerProfileError(503, "Die Clash-of-Clans-API begrenzt gerade weitere Abfragen.") from None
+        raise PlayerProfileError(503, f"Die Clash-of-Clans-API antwortet gerade nicht (HTTP {error.code}).") from None
+    except (urllib.error.URLError, TimeoutError):
+        raise PlayerProfileError(503, "Die Clash-of-Clans-API ist gerade nicht erreichbar.") from None
+    if len(raw) > 2_000_000:
+        raise PlayerProfileError(502, "Die API-Antwort war unerwartet groß.")
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise PlayerProfileError(502, "Die Clash-of-Clans-API hat ungültige Profildaten geliefert.") from None
+    if not isinstance(data, dict) or not data.get("name") or not data.get("tag"):
+        raise PlayerProfileError(502, "Die Clash-of-Clans-API hat kein gültiges Spielerprofil geliefert.")
+    return {key: data[key] for key in PLAYER_PROFILE_FIELDS if key in data}
+
+
+def profile_is_stale(fetched_at: str) -> bool:
+    try:
+        fetched = datetime.fromisoformat(fetched_at)
+    except (TypeError, ValueError):
+        return True
+    age = (datetime.now(timezone.utc) - fetched).total_seconds()
+    return age > PLAYER_CACHE_SECONDS
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -189,37 +291,99 @@ class Handler(BaseHTTPRequestHandler):
                     LEFT JOIN account_links l ON l.player_tag=m.player_tag
                     GROUP BY c.tag ORDER BY c.name COLLATE NOCASE""")]
                 settings = {row["key"]: json.loads(row["value"]) for row in db.execute("SELECT key,value FROM settings")}
-                total = db.execute("SELECT COUNT(*) FROM feed_events").fetchone()[0]
+                movement_count = db.execute("SELECT COUNT(*) FROM feed_events").fetchone()[0]
+                activity_count = db.execute("SELECT COUNT(*) FROM clan_events").fetchone()[0]
                 last_collection = db.execute("SELECT value FROM collector_state WHERE key='last_success'").fetchone()
-            return self.send_json(200, {"clans": clans, "settings": settings, "feed_event_count": total, "last_collection_at": last_collection[0] if last_collection else None, "data_source": "candidate database"})
+            return self.send_json(200, {"clans": clans, "settings": settings, "feed_event_count": movement_count + activity_count, "last_collection_at": last_collection[0] if last_collection else None, "data_source": "candidate database"})
         if url.path == "/api/feed":
             query = parse_qs(url.query)
             kind = query.get("kind", [""])[0]
             search = query.get("q", [""])[0].strip()
             limit = min(max(int(query.get("limit", ["100"])[0]), 1), 250)
-            clauses, args = [], []
-            if kind in {"join", "leave", "switch", "return"}:
-                clauses.append("kind = ?"); args.append(kind)
-            if search:
-                clauses.append("(player_name LIKE ? OR player_tag LIKE ? OR from_clan LIKE ? OR to_clan LIKE ?)")
-                args.extend([f"%{search}%"] * 4)
-            where = " WHERE " + " AND ".join(clauses) if clauses else ""
+            movement_kinds = {"join", "leave", "switch", "return"}
+            member_activity_kinds = {"role_change", "town_hall_upgrade"}
+            clan_progress_kinds = {"clan_level_upgrade", "capital_hall_upgrade"}
+            if kind and kind not in movement_kinds | member_activity_kinds | clan_progress_kinds:
+                return self.send_json(400, {"error": "Ereignistyp ist ungültig"})
+            search_pattern = f"%{search}%"
             with database() as db:
-                rows = db.execute(f"SELECT id,player_tag,player_name,kind,from_clan,to_clan,occurred_at,payload FROM feed_events{where} ORDER BY occurred_at DESC,id DESC LIMIT ?", [*args, limit]).fetchall()
+                rows = []
+                if not kind or kind in movement_kinds:
+                    clauses, args = [], []
+                    if kind in movement_kinds:
+                        clauses.append("kind = ?"); args.append(kind)
+                    if search:
+                        clauses.append("(player_name LIKE ? OR player_tag LIKE ? OR from_clan LIKE ? OR to_clan LIKE ?)")
+                        args.extend([search_pattern] * 4)
+                    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+                    rows.extend(dict(row) for row in db.execute(
+                        f"SELECT id,player_tag,player_name,kind,from_clan,to_clan,occurred_at,payload FROM feed_events{where} ORDER BY occurred_at DESC,id DESC LIMIT ?",
+                        [*args, limit],
+                    ).fetchall())
+                if not kind or kind in member_activity_kinds:
+                    clauses, args = [], []
+                    if kind in member_activity_kinds:
+                        clauses.append("e.kind = ?"); args.append(kind)
+                    if search:
+                        clauses.append("(e.player_name LIKE ? OR e.player_tag LIKE ? OR e.before_value LIKE ? OR e.after_value LIKE ? OR c.name LIKE ?)")
+                        args.extend([search_pattern] * 5)
+                    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+                    activity_rows = db.execute(f"""SELECT e.id,e.player_tag,e.player_name,e.kind,
+                        NULL AS from_clan,e.clan_tag AS to_clan,e.occurred_at,e.payload,
+                        e.before_value,e.after_value,c.name AS clan_name
+                        FROM clan_events e JOIN clans c ON c.tag=e.clan_tag{where}
+                        ORDER BY e.occurred_at DESC,e.id DESC LIMIT ?""", [*args, limit]).fetchall()
+                    for row in activity_rows:
+                        item = dict(row)
+                        item["feed_type"] = "clan_activity"
+                        item["feed_key"] = f"clan_activity:{item['id']}"
+                        item["from_clan_name"] = None
+                        item["to_clan_name"] = item["clan_name"]
+                        rows.append(item)
+                if not kind or kind in clan_progress_kinds:
+                    clauses, args = [], []
+                    if kind in clan_progress_kinds:
+                        clauses.append("e.kind = ?"); args.append(kind)
+                    if search:
+                        clauses.append("(e.clan_name LIKE ? OR e.clan_tag LIKE ? OR e.before_value LIKE ? OR e.after_value LIKE ?)")
+                        args.extend([search_pattern] * 4)
+                    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+                    progress_rows = db.execute(f"""SELECT e.id,e.clan_tag,e.clan_name,e.kind,
+                        e.occurred_at,e.before_value,e.after_value
+                        FROM clan_progress_events e{where}
+                        ORDER BY e.occurred_at DESC,e.id DESC LIMIT ?""", [*args, limit]).fetchall()
+                    for row in progress_rows:
+                        item = dict(row)
+                        item.update({
+                            "player_tag": None,
+                            "player_name": item["clan_name"],
+                            "from_clan": None,
+                            "to_clan": item["clan_tag"],
+                            "payload": json.dumps({"before": item["before_value"], "after": item["after_value"]}, ensure_ascii=False),
+                            "feed_type": "clan_progress",
+                            "feed_key": f"clan_progress:{item['id']}",
+                            "from_clan_name": None,
+                            "to_clan_name": item["clan_name"],
+                        })
+                        rows.append(item)
                 flagged = {row[0] for row in db.execute("SELECT player_tag FROM restricted_players")}
                 settings_row = db.execute("SELECT value FROM settings WHERE key='show_internal_switches'").fetchone()
                 clan_names = {row["tag"]: row["name"] for row in db.execute("SELECT tag,name FROM clans")}
             visible = json.loads(settings_row[0]) if settings_row else True
-            events = [dict(row) for row in rows if visible or row["kind"] != "switch"]
+            events = [row for row in rows if visible or row["kind"] != "switch"]
+            events.sort(key=lambda row: (row["occurred_at"], row["id"]), reverse=True)
+            events = events[:limit]
             for row in events:
                 row["payload"] = json.loads(row["payload"])
                 row["restricted"] = row["kind"] == "return" and row["player_tag"] in flagged
-                row["from_clan_name"] = clan_names.get(row["from_clan"], row["from_clan"])
-                row["to_clan_name"] = clan_names.get(row["to_clan"], row["to_clan"])
+                row.setdefault("feed_key", f"movement:{row['id']}")
+                row.setdefault("from_clan_name", clan_names.get(row["from_clan"], row["from_clan"]))
+                row.setdefault("to_clan_name", clan_names.get(row["to_clan"], row["to_clan"]))
             return self.send_json(200, {"events": events, "show_internal_switches": visible})
         if url.path == "/api/activity":
             with database() as db:
-                rows = db.execute("""SELECT c.tag,c.name,c.category,a.war_data,a.war_error,
+                rows = db.execute("""SELECT c.tag,c.name,c.category,a.clan_data,a.clan_error,
+                    a.clan_checked_at,a.clan_success_at,a.war_data,a.war_error,
                     a.war_checked_at,a.war_success_at,a.raid_data,a.raid_error,
                     a.raid_checked_at,a.raid_success_at
                     FROM clans c LEFT JOIN clan_activity a ON a.clan_tag=c.tag
@@ -227,10 +391,96 @@ class Handler(BaseHTTPRequestHandler):
             result = []
             for row in rows:
                 item = dict(row)
+                item["clan"] = json.loads(item.pop("clan_data")) if item.get("clan_data") else None
                 item["war"] = json.loads(item.pop("war_data")) if item.get("war_data") else None
                 item["raid"] = json.loads(item.pop("raid_data")) if item.get("raid_data") else None
                 result.append(item)
             return self.send_json(200, {"clans": result})
+        if url.path == "/api/player-profile":
+            query = parse_qs(url.query)
+            tag = query.get("tag", [""])[0].strip().upper()
+            if tag and not tag.startswith("#"):
+                tag = "#" + tag
+            if not TAG_RE.fullmatch(tag):
+                return self.send_json(400, {"error": "Spieler-Tag ist ungültig"})
+            force_refresh = query.get("refresh", [""])[0] == "1"
+            with database() as db:
+                cached = db.execute(
+                    "SELECT profile,fetched_at FROM player_profile_cache WHERE player_tag=?",
+                    (tag,),
+                ).fetchone()
+            if cached:
+                cached_profile = json.loads(cached["profile"])
+                stale = profile_is_stale(cached["fetched_at"])
+                if not force_refresh and not stale:
+                    return self.send_json(200, {
+                        "profile": cached_profile,
+                        "fetched_at": cached["fetched_at"],
+                        "source": "cache",
+                        "stale": False,
+                    })
+            try:
+                profile = fetch_player_profile(tag)
+            except PlayerProfileError as error:
+                if cached:
+                    return self.send_json(200, {
+                        "profile": cached_profile,
+                        "fetched_at": cached["fetched_at"],
+                        "source": "cache",
+                        "stale": True,
+                        "refresh_error": str(error),
+                    })
+                return self.send_json(error.status, {"error": str(error)})
+            fetched_at = now_iso()
+            with database() as db:
+                db.execute(
+                    "INSERT INTO player_profile_cache(player_tag,profile,fetched_at) VALUES(?,?,?) "
+                    "ON CONFLICT(player_tag) DO UPDATE SET profile=excluded.profile,fetched_at=excluded.fetched_at",
+                    (tag, json.dumps(profile, ensure_ascii=False), fetched_at),
+                )
+            return self.send_json(200, {
+                "profile": profile,
+                "fetched_at": fetched_at,
+                "source": "official_api",
+                "stale": False,
+            })
+        if url.path == "/api/rankings":
+            query = parse_qs(url.query)
+            metric = query.get("metric", ["trophies"])[0]
+            clan_tag = query.get("clan", [""])[0].strip().upper()
+            if metric not in RANKING_METRICS:
+                return self.send_json(400, {"error": "Ranglisten-Metrik ist ungültig"})
+            label, snapshot_key, api_key = RANKING_METRICS[metric]
+            where = " WHERE m.clan_tag=?" if clan_tag else ""
+            with database() as db:
+                rows = db.execute(f"""SELECT m.player_tag,m.player_name,m.clan_tag,m.last_seen,m.payload,
+                    c.name AS clan_name,p.profile AS cached_profile,p.fetched_at AS profile_fetched_at
+                    FROM current_memberships m JOIN clans c ON c.tag=m.clan_tag
+                    LEFT JOIN player_profile_cache p ON p.player_tag=m.player_tag{where}""",
+                    (clan_tag,) if clan_tag else ()).fetchall()
+            ranked = []
+            for row in rows:
+                snapshot = json.loads(row["payload"] or "{}")
+                profile = json.loads(row["cached_profile"] or "{}")
+                value = snapshot.get(snapshot_key) if snapshot_key else None
+                if value is None:
+                    value = profile.get(api_key)
+                try:
+                    value = float(value)
+                except (TypeError, ValueError):
+                    continue
+                ranked.append({
+                    "player_tag": row["player_tag"],
+                    "player_name": row["player_name"],
+                    "clan_tag": row["clan_tag"],
+                    "clan_name": row["clan_name"],
+                    "value": int(value) if value.is_integer() else value,
+                    "profile_fetched_at": row["profile_fetched_at"],
+                })
+            ranked.sort(key=lambda player: (-player["value"], player["player_name"].casefold(), player["player_tag"]))
+            for index, player in enumerate(ranked, start=1):
+                player["rank"] = index
+            return self.send_json(200, {"metric": metric, "label": label, "clan_tag": clan_tag or None, "players": ranked[:250]})
         if url.path == "/api/players":
             query = parse_qs(url.query)
             tag = query.get("tag", [""])[0].strip().upper()
@@ -403,6 +653,7 @@ class Handler(BaseHTTPRequestHandler):
                 current_rows = {row["player_tag"]: dict(row) for row in db.execute("SELECT player_tag,player_name,clan_tag,last_seen,payload FROM current_memberships")}
                 last_success = db.execute("SELECT value FROM collector_state WHERE key='last_success' ").fetchone()
                 event_count = 0
+                clan_event_count = 0
                 if last_success:
                     # Compute all departures and entries from one complete family snapshot.
                     for tag, old in current_rows.items():
@@ -423,13 +674,34 @@ class Handler(BaseHTTPRequestHandler):
                             db.execute("INSERT INTO feed_events(player_tag,player_name,kind,from_clan,to_clan,occurred_at,payload) VALUES(?,?,?,?,?,?,?)",
                                 (tag, name, "switch", old["clan_tag"], new_clan, stamp, json.dumps(profile, ensure_ascii=False)))
                             event_count += 1
+                        else:
+                            old_profile = json.loads(old["payload"] or "{}")
+                            old_town_hall = old_profile.get("town_hall")
+                            new_town_hall = profile.get("town_hall")
+                            try:
+                                old_town_hall, new_town_hall = int(old_town_hall), int(new_town_hall)
+                            except (TypeError, ValueError):
+                                old_town_hall = new_town_hall = None
+                            if old_town_hall is not None and new_town_hall is not None and new_town_hall > old_town_hall:
+                                payload = {"before": str(old_town_hall), "after": str(new_town_hall)}
+                                db.execute("INSERT INTO clan_events(player_tag,player_name,clan_tag,kind,before_value,after_value,occurred_at,payload) VALUES(?,?,?,?,?,?,?,?)",
+                                    (tag, name, new_clan, "town_hall_upgrade", str(old_town_hall), str(new_town_hall), stamp, json.dumps(payload, ensure_ascii=False)))
+                                event_count += 1
+                                clan_event_count += 1
+                            old_role, new_role = old_profile.get("role"), profile.get("role")
+                            if old_role and new_role and old_role != new_role:
+                                payload = {"before": old_role, "after": new_role}
+                                db.execute("INSERT INTO clan_events(player_tag,player_name,clan_tag,kind,before_value,after_value,occurred_at,payload) VALUES(?,?,?,?,?,?,?,?)",
+                                    (tag, name, new_clan, "role_change", old_role, new_role, stamp, json.dumps(payload, ensure_ascii=False)))
+                                event_count += 1
+                                clan_event_count += 1
                 db.execute("DELETE FROM current_memberships")
                 for tag, (name, clan_tag, profile) in incoming.items():
                     db.execute("INSERT INTO current_memberships(player_tag,player_name,clan_tag,last_seen,payload) VALUES(?,?,?,?,?)",
                         (tag, name, clan_tag, stamp, json.dumps(profile, ensure_ascii=False)))
                 db.execute("INSERT INTO collector_state(key,value) VALUES('last_success',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (stamp,))
                 db.commit()
-            return self.send_json(200, {"stored_members": len(incoming), "events_created": event_count, "baseline": not bool(last_success), "observed_at": stamp})
+            return self.send_json(200, {"stored_members": len(incoming), "events_created": event_count, "clan_events_created": clan_event_count, "baseline": not bool(last_success), "observed_at": stamp})
         if self.path == "/api/collector/clan-activity":
             snapshots = data.get("clans")
             if not isinstance(snapshots, list) or not snapshots:
@@ -442,7 +714,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not TAG_RE.fullmatch(tag) or tag in incoming:
                     return self.send_json(400, {"error": "Clan-Tag fehlt oder ist doppelt"})
                 entry = {}
-                for kind in ("war", "raid"):
+                for kind in ("clan", "war", "raid"):
                     value = item.get(kind)
                     error = item.get(f"{kind}_error")
                     if value is not None and not isinstance(value, dict):
@@ -457,28 +729,56 @@ class Handler(BaseHTTPRequestHandler):
             stamp = now_iso()
             with database() as db:
                 db.execute("BEGIN IMMEDIATE")
-                expected = {row[0] for row in db.execute("SELECT tag FROM clans")}
+                clan_names = {row["tag"]: row["name"] for row in db.execute("SELECT tag,name FROM clans")}
+                expected = set(clan_names)
                 if not expected or set(incoming) != expected:
                     db.rollback()
                     return self.send_json(409, {"error": "Aktionssnapshot muss genau alle konfigurierten Clans enthalten", "expected_clans": len(expected)})
+                progress_events_created = 0
                 for tag, entry in incoming.items():
+                    previous_row = db.execute("SELECT clan_data FROM clan_activity WHERE clan_tag=?", (tag,)).fetchone()
+                    previous_clan = json.loads(previous_row["clan_data"]) if previous_row and previous_row["clan_data"] else None
+                    current_clan = entry["clan"]
+                    if current_clan is not None and previous_clan is not None:
+                        progress_values = (
+                            ("clan_level_upgrade", previous_clan.get("clanLevel"), current_clan.get("clanLevel")),
+                            ("capital_hall_upgrade", (previous_clan.get("clanCapital") or {}).get("capitalHallLevel"), (current_clan.get("clanCapital") or {}).get("capitalHallLevel")),
+                        )
+                        for event_kind, before_value, after_value in progress_values:
+                            try:
+                                before_value, after_value = int(before_value), int(after_value)
+                            except (TypeError, ValueError):
+                                continue
+                            if after_value > before_value:
+                                db.execute("""INSERT INTO clan_progress_events(
+                                    clan_tag,clan_name,kind,before_value,after_value,occurred_at)
+                                    VALUES(?,?,?,?,?,?)""",
+                                    (tag, str(current_clan.get("name") or clan_names[tag]), event_kind,
+                                     before_value, after_value, stamp))
+                                progress_events_created += 1
                     db.execute("""INSERT INTO clan_activity(
-                        clan_tag,war_data,war_error,war_checked_at,war_success_at,
+                        clan_tag,clan_data,clan_error,clan_checked_at,clan_success_at,
+                        war_data,war_error,war_checked_at,war_success_at,
                         raid_data,raid_error,raid_checked_at,raid_success_at)
-                        VALUES(?,?,?,?,?,?,?,?,?)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
                         ON CONFLICT(clan_tag) DO UPDATE SET
+                        clan_data=CASE WHEN excluded.clan_error IS NULL THEN excluded.clan_data ELSE clan_activity.clan_data END,
+                        clan_error=excluded.clan_error, clan_checked_at=excluded.clan_checked_at,
+                        clan_success_at=CASE WHEN excluded.clan_error IS NULL THEN excluded.clan_success_at ELSE clan_activity.clan_success_at END,
                         war_data=CASE WHEN excluded.war_error IS NULL THEN excluded.war_data ELSE clan_activity.war_data END,
                         war_error=excluded.war_error, war_checked_at=excluded.war_checked_at,
                         war_success_at=CASE WHEN excluded.war_error IS NULL THEN excluded.war_success_at ELSE clan_activity.war_success_at END,
                         raid_data=CASE WHEN excluded.raid_error IS NULL THEN excluded.raid_data ELSE clan_activity.raid_data END,
                         raid_error=excluded.raid_error, raid_checked_at=excluded.raid_checked_at,
                         raid_success_at=CASE WHEN excluded.raid_error IS NULL THEN excluded.raid_success_at ELSE clan_activity.raid_success_at END""",
-                        (tag, json.dumps(entry["war"], ensure_ascii=False) if entry["war"] is not None else None,
+                        (tag, json.dumps(entry["clan"], ensure_ascii=False) if entry["clan"] is not None else None,
+                         entry["clan_error"], stamp, stamp if entry["clan_error"] is None else None,
+                         json.dumps(entry["war"], ensure_ascii=False) if entry["war"] is not None else None,
                          entry["war_error"], stamp, stamp if entry["war_error"] is None else None,
                          json.dumps(entry["raid"], ensure_ascii=False) if entry["raid"] is not None else None,
                          entry["raid_error"], stamp, stamp if entry["raid_error"] is None else None))
                 db.commit()
-            return self.send_json(200, {"stored_clans": len(incoming), "observed_at": stamp})
+            return self.send_json(200, {"stored_clans": len(incoming), "clan_progress_events_created": progress_events_created, "observed_at": stamp})
         if self.path == "/api/modules":
             key = str(data.get("module_key", ""))
             name = str(data.get("name", "")).strip()

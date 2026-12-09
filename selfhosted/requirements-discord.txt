@@ -1,0 +1,2 @@
+# Optional dependency for selfhosted/discord_bot.py only.
+discord.py>=2.0,<3.0
